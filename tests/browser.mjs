@@ -1,0 +1,36 @@
+import {createRequire} from 'node:module';
+const {chromium}=createRequire(import.meta.url)('playwright');
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {resolve,extname} from 'node:path';
+import assert from 'node:assert/strict';
+const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.png':'image/png'};
+const server=createServer(async(req,res)=>{try{const root=resolve('.'),path=resolve(root,'.'+new URL(req.url,'http://localhost').pathname.replace(/\/$/,'/index.html'));if(!path.startsWith(root+'/'))throw Error('Invalid path');res.setHeader('Content-Type',mime[extname(path)]||'application/octet-stream');res.end(await readFile(path))}catch{res.writeHead(404).end()}});
+await new Promise((ok,err)=>{server.on('error',err);server.listen(0,'127.0.0.1',ok)});
+const url='http://127.0.0.1:'+server.address().port;
+let browser;
+try{
+ browser=await chromium.launch({headless:true});
+ const ctx=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,acceptDownloads:true});
+ await ctx.addInitScript(()=>{if(!localStorage.getItem('BSCULPT::APPDATA::v1')){localStorage.setItem('BSCULPT::APPDATA::v1',JSON.stringify({version:1,setLabels:['Warm Up','1'],groups:[{id:'g1',name:'Legs',img:'',exercises:[{id:'e1',name:'Bench',img:'',setLabels:['Warm Up','1']}]}]}));localStorage.setItem('BSCULPT::Legs::Bench::Warm Up',JSON.stringify({weight:100,set:8}))}});
+ const page=await ctx.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
+ const open=async()=>{await page.getByRole('button',{name:'Open Legs'}).click();await page.getByRole('heading',{name:'Bench'}).waitFor()};
+ await page.goto(url+'/');await page.getByRole('button',{name:'Open Legs'}).waitFor();await open();
+ assert.equal(await page.locator('.weight-input').first().inputValue(),'100');
+ await page.getByRole('button',{name:'Edit',exact:true}).click();await page.getByRole('button',{name:'Save',exact:true}).click();await page.locator('#modal').waitFor({state:'hidden'});assert.equal(await page.locator('.weight-input').first().inputValue(),'100');
+ await page.getByRole('button',{name:'Close',exact:true}).click();
+ await page.locator('#importFile').setInputFiles({name:'invalid.json',mimeType:'application/json',buffer:Buffer.from('{"bad":true}')});
+ await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Unrecognized'));await open();assert.equal(await page.locator('.weight-input').first().inputValue(),'100');
+ await page.getByRole('button',{name:'Calculator',exact:true}).click();await page.getByRole('button',{name:'Apply sets'}).click();await page.locator('#modal').waitFor({state:'hidden'});assert.deepEqual(await page.locator('.weight-input').evaluateAll(a=>a.map(i=>i.value)),['70','140','112','90','72']);
+ await page.getByRole('button',{name:'Close',exact:true}).click();
+ await page.getByRole('button',{name:'Start workout'}).click();await page.getByRole('button',{name:'Start',exact:true}).click();await page.locator('#modal').waitFor({state:'hidden'});await open();
+ await page.getByRole('button',{name:'Mark complete'}).first().click();await page.getByRole('button',{name:'✓ Complete'}).waitFor();await page.getByRole('button',{name:'Stop',exact:true}).click();await page.getByRole('button',{name:'Close',exact:true}).click();await page.getByRole('button',{name:'Finish',exact:true}).click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Workout saved'));
+ await page.getByRole('button',{name:'History & progress'}).click();assert.match(await page.locator('#modal').innerText(),/1 sets/);await page.getByRole('button',{name:'Close',exact:true}).click();
+ const [download]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'Export',exact:true}).click()]);const raw=JSON.parse(await readFile(await download.path(),'utf8'));assert.equal(raw.state.history.length,1);
+ await page.getByRole('button',{name:'Reset workout data'}).click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Reset complete'));await page.getByRole('button',{name:'Recovery'}).click();await page.getByRole('button',{name:'Restore snapshot'}).click();await page.locator('#modal').waitFor({state:'hidden'});await open();assert.equal(await page.locator('.weight-input').first().inputValue(),'70');
+ await page.getByRole('button',{name:'Close',exact:true}).click();
+ assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('BSCULPT::Legs::Bench::Warm Up')).weight),100);
+ await page.evaluate(()=>navigator.serviceWorker.ready);await page.waitForFunction(()=>!!navigator.serviceWorker.controller);await ctx.setOffline(true);await page.reload();await page.getByRole('button',{name:'Open Legs'}).waitFor();await open();assert.equal(await page.locator('.weight-input').first().inputValue(),'70');
+ assert.deepEqual(errors,[]);console.log('PASS: migration, unchanged edit, invalid import, calculator, session, history, export, reset/recovery, offline reload, mobile viewport');
+ await ctx.close();
+}finally{await browser?.close();server.close()}
